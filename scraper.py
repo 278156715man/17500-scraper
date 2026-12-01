@@ -250,8 +250,20 @@ def main() -> None:
         all_records.extend(records)
         time.sleep(1)  # 礼貌延时，避免频繁请求
 
+    # 校验 1：一条都没抓到，判定抓取失败（页面结构变化 / 被限流 / IP 失效等）
+    if not all_records:
+        raise SystemExit("❌ 抓取失败：未解析到任何记录，请检查站点可达性、IP 或页面结构")
+
     summary = backtest(all_records)
+
+    # 校验 2：与上次已保存数据比对，判断是否有新数据
+    changed = _data_changed(all_records)
     save_outputs(all_records, summary)
+
+    if changed:
+        print("\n✅ 检测到数据有更新")
+    else:
+        print("\nℹ️ 本次无新数据，与上次记录一致（可能本期尚未更新）")
 
     # 回测汇总
     print("\n===== 命中率回测 =====")
@@ -269,6 +281,31 @@ def main() -> None:
             f"推荐 {r['推荐号']:<5} 开奖 {r['开奖号'] or '--'}  "
             f"判定 {r['判定'] or '--'}"
         )
+
+
+def _data_changed(records: list[dict]) -> bool:
+    """与上一次保存的 recommend.json 比对，判断明细是否有变化。
+
+    首次运行（无历史文件）视为有变化。
+    仅比较关键字段：期号/作者/类型/推荐号/开奖号/判定。
+    """
+    json_path = DATA_DIR / "recommend.json"
+    if not json_path.exists():
+        return True
+
+    try:
+        old = json.loads(json_path.read_text(encoding="utf-8"))
+        old_records = old.get("records", [])
+    except (json.JSONDecodeError, OSError):
+        return True
+
+    def key(r: dict) -> tuple:
+        return (
+            r.get("期号"), r.get("作者"), r.get("类型"),
+            r.get("推荐号"), r.get("开奖号"), r.get("判定"),
+        )
+
+    return [key(r) for r in records] != [key(r) for r in old_records]
 
 
 if __name__ == "__main__":
