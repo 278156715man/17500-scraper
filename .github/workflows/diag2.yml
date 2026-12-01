@@ -1,0 +1,17 @@
+name: 临时网络诊断2
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 诊断公共DNS与IP直连
+        run: |
+          echo "== 用 114 DNS 解析 =="; nslookup bbs.17500.cn 114.114.114.114 || true
+          echo "== 用 8.8.8.8 解析 =="; nslookup bbs.17500.cn 8.8.8.8 || true
+          echo "== 用 223.5.5.5 阿里DNS 解析 =="; nslookup bbs.17500.cn 223.5.5.5 || true
+          echo "== 直连真实IP 220.181.166.15:443 端口 =="
+          timeout 8 bash -c "cat </dev/null >/dev/tcp/220.181.166.15/443" && echo "443 open" || echo "443 closed"
+          echo "== curl --resolve 直连真实IP =="
+          curl -sk --resolve bbs.17500.cn:443:220.181.166.15 -o /dev/null -w "HTTP %{http_code} ip=%{remote_ip}\n" --max-time 12 "https://bbs.17500.cn/" || echo "失败"
+          echo "== 出口IP =="; curl -s --max-time 12 https://api.ipify.org; echo
