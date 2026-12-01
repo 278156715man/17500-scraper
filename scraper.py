@@ -19,6 +19,7 @@
 import csv
 import json
 import re
+import socket
 import time
 from pathlib import Path
 
@@ -60,13 +61,38 @@ HEADERS = {
 BASE_URL = "https://bbs.17500.cn/forum.php?mod=viewthread&tid={tid}"
 DATA_DIR = Path(__file__).parent / "data"
 
+# ---------------------------------------------------------------------------
+# DNS 绕过：GitHub Runner 等环境下 bbs.17500.cn 被 DNS 污染解析到 127.0.0.1，
+# 这里打补丁 socket.getaddrinfo，把域名固定映射到真实服务器 IP，直连建连
+# （TLS 的 Host/SNI 仍为原域名）。若站点更换 IP，更新 HOST_IP 即可；
+# 留空则走系统 DNS。
+# ---------------------------------------------------------------------------
+HOST = "bbs.17500.cn"
+HOST_IP = "220.181.166.15"
+
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _fixed_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    if host == HOST and HOST_IP:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (HOST_IP, port))]
+    return _orig_getaddrinfo(host, port, family, type, proto, flags)
+
+
+socket.getaddrinfo = _fixed_getaddrinfo
+
+# 复用会话；直连 IP 场景下跳过证书校验（SNI 仍为原域名）
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
+SESSION.verify = False
+
 
 def fetch_page(tid: str, retries: int = 3) -> str:
     """请求帖子页面，按 GBK 解码返回 HTML 文本。"""
     url = BASE_URL.format(tid=tid)
     for attempt in range(1, retries + 1):
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=20)
+            resp = SESSION.get(url, timeout=20)
             resp.encoding = "gbk"
             resp.raise_for_status()
             text = resp.text
