@@ -73,6 +73,13 @@ git push -u origin main
 - 未开奖期号开奖号留空。
 - 空响应 / 被限流时自动重试 3 次。
 
+## DNS 绕过说明（重要）
+
+在 GitHub Actions 云端 Runner 上，`bbs.17500.cn` 会被 DNS 污染解析到 `127.0.0.1`，导致连接被拒。脚本通过打补丁 `socket.getaddrinfo`，把域名固定直连到真实服务器 IP（`scraper.py` 里的 `HOST_IP`），TLS 的 Host/SNI 仍用原域名。
+
+- 若站点更换服务器 IP，只需更新 `scraper.py` 中的 `HOST_IP`。
+- 该直连方式下已关闭证书校验（`verify=False`），仅用于抓取公开页面。
+
 ## 免责声明
 
 本项目仅用于个人数据分析与技术练习。彩票为随机事件，历史推荐记录不代表任何预测能力，**不构成购彩建议**，请理性对待。
