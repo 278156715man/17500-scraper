@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+抓取乐彩论坛两位楼主的福彩3D百位推荐：
+  1. 小乖鱼 —— 百位杀三码  (tid=12308979)
+  2. 一帆顺风 —— 百位五胆  (tid=10840942)
+
+输出：
+  data/recommend.csv  汇总表（CSV，UTF-8-SIG，Excel 可直接打开）
+  data/recommend.json 结构化 JSON
+
+说明：
+  - 页面编码为 GBK，需按 GBK 解码。
+  - 五胆号码中夹有 <font color="Red"> 标签，先去标签再提取数字。
+  - 未开奖期号开奖号记为空。
+  - 本脚本仅用于个人数据分析，不构成任何购彩建议；彩票为随机事件。
+"""
+
+import csv
+import json
+import re
+import time
+from pathlib import Path
+
+import requests
+from bs4 import BeautifulSoup
+
+# ---------------------------------------------------------------------------
+# 配置：两位楼主的帖子
+# ---------------------------------------------------------------------------
+THREADS = [
+    {
+        "author": "小乖鱼",
+        "topic": "百位杀三码",
+        "tid": "12308979",
+        # 杀三码：期号 杀码 开奖号
+        "pattern": re.compile(
+            r"(\d{3})期《小乖鱼》百位杀三码\s*(\d{3})\s*开奖号(\S{1,12})"
+        ),
+    },
+    {
+        "author": "一帆顺风",
+        "topic": "百位五胆",
+        "tid": "10840942",
+        # 五胆：期号 胆码(0-9 共5个) 开奖号；号码先去 HTML 标签
+        "pattern": re.compile(
+            r"(\d{3})期【一帆顺风】看百位五胆\s*([0-9]{5})\s*开奖号(\S{1,12})"
+        ),
+    },
+]
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0 Safari/537.36"
+    )
+}
+
+BASE_URL = "https://bbs.17500.cn/forum.php?mod=viewthread&tid={tid}"
+DATA_DIR = Path(__file__).parent / "data"
+
+
+def fetch_page(tid: str, retries: int = 3) -> str:
+    """请求帖子页面，按 GBK 解码返回 HTML 文本。"""
+    url = BASE_URL.format(tid=tid)
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=20)
+            resp.encoding = "gbk"
+            resp.raise_for_status()
+            text = resp.text
+            if len(text) > 1000:  # 空响应 / 限流页视为失败，重试
+                return text
+            raise requests.RequestException("返回内容为空或被限流")
+        except requests.RequestException as exc:
+            print(f"  [重试 {attempt}/{retries}] 请求失败: {exc}")
+            time.sleep(2 * attempt)
+    raise RuntimeError(f"帖子 {tid} 多次请求失败")
+
+
+def judge_hit(record: dict) -> None:
+    """按各自规则判定单条是否命中，写回记录。
+
+    规则：
+      - 杀三码：开奖百位 不在 被杀号码集合里 → 命中（对）
+      - 五胆：  开奖百位 在 给出胆码集合里   → 命中（对）
+    未开奖（开奖号为空）：命中留空，不计入统计。
+    """
+    draw = record["开奖号"]
+    if not draw or len(draw) < 1:
+        record["百位"] = ""
+        record["是否命中"] = ""
+        record["判定"] = "未开奖"
+        return
+
+    bai = draw[0]  # 开奖号百位
+    record["百位"] = bai
+    pick = record["推荐号"]
+
+    if record["类型"] == "百位杀三码":
+        hit = bai not in pick  # 百位不在被杀号里 → 对
+    else:  # 百位五胆
+        hit = bai in pick  # 百位在胆码里 → 对
+
+    record["是否命中"] = "是" if hit else "否"
+    record["判定"] = "对" if hit else "错"
+
+
+def backtest(records: list[dict]) -> list[dict]:
+    """按作者+类型回测命中率，返回统计汇总列表。"""
+    groups: dict[str, list[dict]] = {}
+    for r in records:
+        key = (r["作者"], r["类型"])
+        groups.setdefault(key, []).append(r)
+
+    summary = []
+    for (author, topic), items in groups.items():
+        # 只统计已开奖、有判定结果的期号
+        settled = [r for r in items if r["是否命中"] in ("是", "否")]
+        total = len(settled)
+        hits = sum(1 for r in settled if r["是否命中"] == "是")
+        rate = f"{hits / total * 100:.1f}%" if total else "—"
+        summary.append(
+            {
+                "作者": author,
+                "类型": topic,
+                "已开奖期数": total,
+                "命中次数": hits,
+                "错误次数": total - hits,
+                "命中率": rate,
+            }
+        )
+    summary.sort(key=lambda s: (s["作者"], s["类型"]))
+    return summary
+
+
+def strip_font_tags(html: str) -> str:
+    """去掉 <font ...>...</font> 标签，保留标签内文字。"""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all("font"):
+        tag.unwrap()
+    return str(soup)
+
+
+def parse_thread(thread: dict) -> list[dict]:
+    """解析单个帖子，返回记录列表。"""
+    html = fetch_page(thread["tid"])
+    text = strip_font_tags(html)
+
+    records = []
+    seen = set()
+    for match in thread["pattern"].finditer(text):
+        issue, pick, draw = match.group(1), match.group(2), match.group(3)
+        # 未开奖：开奖号为 ？？？ 或含问号
+        if "?" in draw or "？" in draw:
+            draw = ""
+        # 去重（按期号）
+        if issue in seen:
+            continue
+        seen.add(issue)
+        records.append(
+            {
+                "期号": issue,
+                "作者": thread["author"],
+                "类型": thread["topic"],
+                "推荐号": pick,
+                "开奖号": draw,
+                "百位": "",
+                "是否命中": "",
+                "判定": "",
+                "帖子tid": thread["tid"],
+            }
+        )
+
+    # 按期号升序
+    records.sort(key=lambda r: r["期号"])
+    for r in records:
+        judge_hit(r)
+    return records
+
+
+def save_outputs(all_records: list[dict], summary: list[dict]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    # CSV（UTF-8-SIG 让 Excel 中文不乱码）
+    csv_path = DATA_DIR / "recommend.csv"
+    fields = [
+        "期号", "作者", "类型", "推荐号", "开奖号", "百位",
+        "是否命中", "判定", "帖子tid",
+    ]
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(all_records)
+
+    # 回测汇总 CSV
+    summary_path = DATA_DIR / "backtest.csv"
+    s_fields = ["作者", "类型", "已开奖期数", "命中次数", "错误次数", "命中率"]
+    with summary_path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=s_fields)
+        writer.writeheader()
+        writer.writerows(summary)
+
+    # JSON
+    json_path = DATA_DIR / "recommend.json"
+    json_path.write_text(
+        json.dumps({"records": all_records, "backtest": summary},
+                   ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    print(f"已保存: {csv_path}")
+    print(f"已保存: {summary_path}")
+    print(f"已保存: {json_path}")
+
+
+def main() -> None:
+    all_records: list[dict] = []
+    for thread in THREADS:
+        print(f"抓取 {thread['author']}（{thread['topic']}）...")
+        records = parse_thread(thread)
+        print(f"  解析到 {len(records)} 条")
+        all_records.extend(records)
+        time.sleep(1)  # 礼貌延时，避免频繁请求
+
+    summary = backtest(all_records)
+    save_outputs(all_records, summary)
+
+    # 回测汇总
+    print("\n===== 命中率回测 =====")
+    for s in summary:
+        print(
+            f"{s['作者']:<5} {s['类型']:<7} 已开奖 {s['已开奖期数']} 期  "
+            f"命中 {s['命中次数']} 错 {s['错误次数']}  命中率 {s['命中率']}"
+        )
+
+    # 控制台预览
+    print("\n===== 汇总预览 =====")
+    for r in all_records:
+        print(
+            f"{r['期号']}  {r['作者']:<5} {r['类型']:<7} "
+            f"推荐 {r['推荐号']:<5} 开奖 {r['开奖号'] or '--'}  "
+            f"判定 {r['判定'] or '--'}"
+        )
+
+
+if __name__ == "__main__":
+    main()
