@@ -1,0 +1,22 @@
+name: 临时网络诊断
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 诊断 DNS 与连通性
+        run: |
+          echo "== nslookup bbs.17500.cn =="; nslookup bbs.17500.cn || true
+          echo "== getent =="; getent hosts bbs.17500.cn || true
+          echo "== 端口测试 =="
+          for hp in bbs.17500.cn:443 bbs.17500.cn:80 www.17500.cn:443 m.17500.cn:443; do
+            h=${hp%:*}; p=${hp#*:}
+            timeout 8 bash -c "cat </dev/null >/dev/tcp/$h/$p" && echo "$hp open" || echo "$hp closed"
+          done
+          echo "== curl 各站点 =="
+          for u in "https://bbs.17500.cn/" "https://www.17500.cn/" "https://m.17500.cn/"; do
+            curl -s -o /dev/null -w "$u -> HTTP %{http_code} ip=%{remote_ip}\n" --max-time 12 "$u" || echo "$u 失败"
+          done
+          echo "== 出口 IP / 地理位置 =="
+          curl -s --max-time 12 "https://api.ipify.org" || true; echo
