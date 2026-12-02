@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-抓取乐彩论坛两位楼主的福彩3D百位推荐：
+抓取乐彩论坛楼主的福彩3D推荐：
   1. 小乖鱼 —— 百位杀三码  (tid=12308979)
   2. 一帆顺风 —— 百位五胆  (tid=10840942)
+  3. 3D聪明一休哥 —— 双胆 / 独胆 (tid=10202968)
 
 输出：
   data/recommend.csv  汇总表（CSV，UTF-8-SIG，Excel 可直接打开）
@@ -12,6 +13,7 @@
 说明：
   - 页面编码为 GBK，需按 GBK 解码。
   - 五胆号码中夹有 <font color="Red"> 标签，先去标签再提取数字。
+  - 双胆/独胆按开奖号三个数字是否含胆判定（非只看百位）。
   - 未开奖期号开奖号记为空。
   - 本脚本仅用于个人数据分析，不构成任何购彩建议；彩票为随机事件。
 """
@@ -38,6 +40,7 @@ THREADS = [
         "pattern": re.compile(
             r"(\d{3})期《小乖鱼》百位杀三码\s*(\d{3})\s*开奖号(\S{1,12})"
         ),
+        "mode": "bai",  # 按百位判定
     },
     {
         "author": "一帆顺风",
@@ -47,6 +50,17 @@ THREADS = [
         "pattern": re.compile(
             r"(\d{3})期【一帆顺风】看百位五胆\s*([0-9]{5})\s*开奖号(\S{1,12})"
         ),
+        "mode": "bai",
+    },
+    {
+        "author": "3D聪明一休哥",
+        "topic": "双胆/独胆",
+        "tid": "10202968",
+        # 双胆两位 + 独胆一位 + 开奖号；一条记录拆成双胆、独胆两条
+        "pattern": re.compile(
+            r"(\d{3})期【3D聪明一休哥】双胆\s*([0-9]{2})必下号\s*独胆\s*([0-9])\s*开奖号(\S{1,12})"
+        ),
+        "mode": "digits",
     },
 ]
 
@@ -105,12 +119,13 @@ def fetch_page(tid: str, retries: int = 3) -> str:
     raise RuntimeError(f"帖子 {tid} 多次请求失败")
 
 
-def judge_hit(record: dict) -> None:
+def judge_hit(record: dict, mode: str = "bai") -> None:
     """按各自规则判定单条是否命中，写回记录。
 
     规则：
-      - 杀三码：开奖百位 不在 被杀号码集合里 → 命中（对）
-      - 五胆：  开奖百位 在 给出胆码集合里   → 命中（对）
+      - 杀三码（bai）：开奖百位 不在 被杀号码集合里 → 命中（对）
+      - 五胆（bai）：  开奖百位 在 给出胆码集合里   → 命中（对）
+      - 双胆/独胆（digits）：开奖号三个数字里含给出的胆码 → 命中（对）
     未开奖（开奖号为空）：命中留空，不计入统计。
     """
     draw = record["开奖号"]
@@ -124,7 +139,9 @@ def judge_hit(record: dict) -> None:
     record["百位"] = bai
     pick = record["推荐号"]
 
-    if record["类型"] == "百位杀三码":
+    if mode == "digits":
+        hit = any(d in draw for d in pick)  # 开奖三码含胆即中
+    elif record["类型"] == "百位杀三码":
         hit = bai not in pick  # 百位不在被杀号里 → 对
     else:  # 百位五胆
         hit = bai in pick  # 百位在胆码里 → 对
@@ -169,6 +186,13 @@ def strip_font_tags(html: str) -> str:
     return str(soup)
 
 
+def _clean_draw(draw: str) -> str:
+    """未开奖（？？？/*** 或含问号）记为空。"""
+    if "?" in draw or "？" in draw or "*" in draw:
+        return ""
+    return draw
+
+
 def parse_thread(thread: dict) -> list[dict]:
     """解析单个帖子，返回记录列表。"""
     html = fetch_page(thread["tid"])
@@ -176,33 +200,67 @@ def parse_thread(thread: dict) -> list[dict]:
 
     records = []
     seen = set()
-    for match in thread["pattern"].finditer(text):
-        issue, pick, draw = match.group(1), match.group(2), match.group(3)
-        # 未开奖：开奖号为 ？？？ 或含问号
-        if "?" in draw or "？" in draw:
-            draw = ""
-        # 去重（按期号）
-        if issue in seen:
-            continue
-        seen.add(issue)
-        records.append(
-            {
-                "期号": issue,
-                "作者": thread["author"],
-                "类型": thread["topic"],
-                "推荐号": pick,
-                "开奖号": draw,
-                "百位": "",
-                "是否命中": "",
-                "判定": "",
-                "帖子tid": thread["tid"],
-            }
-        )
+    mode = thread.get("mode", "bai")
+
+    if mode == "digits":
+        # 一条含双胆两位、独胆一位，拆成两条：双胆、独胆
+        for match in thread["pattern"].finditer(text):
+            issue, shuang, du, draw = match.group(1), match.group(2), match.group(3), match.group(4)
+            draw = _clean_draw(draw)
+            if issue in seen:
+                continue
+            seen.add(issue)
+            records.append(
+                {
+                    "期号": issue,
+                    "作者": thread["author"],
+                    "类型": "双胆",
+                    "推荐号": shuang,
+                    "开奖号": draw,
+                    "百位": "",
+                    "是否命中": "",
+                    "判定": "",
+                    "帖子tid": thread["tid"],
+                }
+            )
+            records.append(
+                {
+                    "期号": issue,
+                    "作者": thread["author"],
+                    "类型": "独胆",
+                    "推荐号": du,
+                    "开奖号": draw,
+                    "百位": "",
+                    "是否命中": "",
+                    "判定": "",
+                    "帖子tid": thread["tid"],
+                }
+            )
+    else:
+        for match in thread["pattern"].finditer(text):
+            issue, pick, draw = match.group(1), match.group(2), match.group(3)
+            draw = _clean_draw(draw)
+            if issue in seen:
+                continue
+            seen.add(issue)
+            records.append(
+                {
+                    "期号": issue,
+                    "作者": thread["author"],
+                    "类型": thread["topic"],
+                    "推荐号": pick,
+                    "开奖号": draw,
+                    "百位": "",
+                    "是否命中": "",
+                    "判定": "",
+                    "帖子tid": thread["tid"],
+                }
+            )
 
     # 按期号升序
     records.sort(key=lambda r: r["期号"])
     for r in records:
-        judge_hit(r)
+        judge_hit(r, mode)
     return records
 
 

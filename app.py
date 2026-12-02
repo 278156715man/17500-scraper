@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-福彩3D 百位推荐 —— Streamlit 网页界面
+福彩3D 推荐 —— Streamlit 网页界面
 
 功能：
-  - 展示两位楼主的推荐明细（杀三码 / 五胆）
+  - 展示各位楼主的推荐明细（杀三码 / 五胆 / 双胆 / 独胆）
   - 命中率回测卡片与表格
   - 按作者、类型、是否命中筛选
   - 手动触发抓取（调用 scraper.py 重新拉取并刷新）
@@ -26,7 +26,7 @@ CSV_PATH = DATA_DIR / "recommend.csv"
 JSON_PATH = DATA_DIR / "recommend.json"
 BACKTEST_PATH = DATA_DIR / "backtest.csv"
 
-st.set_page_config(page_title="3D 百位推荐分析", layout="wide")
+st.set_page_config(page_title="3D 推荐分析", layout="wide")
 
 
 @st.cache_data
@@ -70,7 +70,7 @@ def run_scraper() -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 # 页面主体
 # ---------------------------------------------------------------------------
-st.title("🎯 福彩3D 百位推荐分析")
+st.title("🎯 福彩3D 推荐分析")
 st.caption("数据来源于乐彩论坛公开帖子，仅作个人数据分析，不构成购彩建议；彩票为随机事件。")
 
 # 顶部操作栏
