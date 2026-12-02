@@ -36,9 +36,9 @@ THREADS = [
         "author": "小乖鱼",
         "topic": "百位杀三码",
         "tid": "12308979",
-        # 杀三码：期号 杀码 开奖号
+        # 杀三码：期号 杀码；开奖号部分可选（最新一期楼主尚未填开奖号）
         "pattern": re.compile(
-            r"(\d{3})期《小乖鱼》百位杀三码\s*(\d{3})\s*开奖号(\S{1,12})"
+            r"(\d{3})期《小乖鱼》百位杀三码\s*(\d{3})(?:\s*开奖号(\S{1,12}))?"
         ),
         "mode": "bai",  # 按百位判定
     },
@@ -186,8 +186,10 @@ def strip_font_tags(html: str) -> str:
     return str(soup)
 
 
-def _clean_draw(draw: str) -> str:
-    """未开奖（？？？/*** 或含问号）记为空。"""
+def _clean_draw(draw: str | None) -> str:
+    """未开奖（？？？/***、含问号，或根本没有开奖号）记为空。"""
+    if not draw:
+        return ""
     if "?" in draw or "？" in draw or "*" in draw:
         return ""
     return draw
